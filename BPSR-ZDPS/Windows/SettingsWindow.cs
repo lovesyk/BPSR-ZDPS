@@ -17,7 +17,9 @@ namespace BPSR_ZDPS.Windows
 
         static string Language;
         static int PreviousSelectedNetworkDeviceIdx = -1;
+        static string PreviousSelectedNetworkDeviceName = "";
         static int SelectedNetworkDeviceIdx = -1;
+        static string SelectedNetworkDeviceName = "";
         static bool normalizeMeterContributions;
         static bool useShortWidthNumberFormatting;
         static bool showClassIconsInMeters;
@@ -31,6 +33,7 @@ namespace BPSR_ZDPS.Windows
         static bool showPlayerSummonsInMeters;
         static bool showPlayerImaginesInMeters;
         static bool useAutomaticWipeDetection;
+        static bool checkAlternateWipePattern;
         static bool skipTeleportStateCheckInAutomaticWipeDetection;
         static bool disableWipeRecalculationOverwriting;
         static bool useLegacyWipeDetection;
@@ -109,6 +112,12 @@ namespace BPSR_ZDPS.Windows
 
         static bool aggressiveExceptionDebugLogging;
 
+        static bool splitSeason4RaidsWorkaround;
+        static bool splitSeason4RaidWipesWorkaround;
+        static bool splitSeason4RaidWipes2Workaround;
+        static bool splitDarkMistFortressMobbingPhaseWorkaround;
+        static bool enableAdditionalWipeDebugLogging;
+
         // External Settings
         static bool externalBPTimerEnabled;
         static bool externalBPTimerIncludeCharacterId;
@@ -149,11 +158,13 @@ namespace BPSR_ZDPS.Windows
                     if (NetworkDevices[i].Name == Settings.Instance.NetCaptureDeviceName)
                     {
                         SelectedNetworkDeviceIdx = i;
+                        SelectedNetworkDeviceName = NetworkDevices[i].Name;
                         if (PreviousSelectedNetworkDeviceIdx == -1)
                         {
                             // This is the first time we're opening the menu, so let's set the default previous value as well
                             // Doing so prevents the capture from being restarted on first save
                             PreviousSelectedNetworkDeviceIdx = i;
+                            PreviousSelectedNetworkDeviceName = NetworkDevices[i].Name;
                         }
                     }
                 }
@@ -163,6 +174,7 @@ namespace BPSR_ZDPS.Windows
             if (SelectedNetworkDeviceIdx == -1 && NetworkDevices?.Count > 0)
             {
                 SelectedNetworkDeviceIdx = 0;
+                SelectedNetworkDeviceName = NetworkDevices[0].Name;
             }
 
             // Disable all HotKeys while we're in the Settings menu to prevent unexpected behavior when rebinding
@@ -310,6 +322,7 @@ namespace BPSR_ZDPS.Windows
                                 if (ImGui.Selectable($"{friendlyName}{device.Description}\n{device.Name}", isSelected))
                                 {
                                     SelectedNetworkDeviceIdx = i;
+                                    SelectedNetworkDeviceName = device.Name;
                                 }
 
                                 if (isSelected)
@@ -326,6 +339,33 @@ namespace BPSR_ZDPS.Windows
                             }
 
                             ImGui.EndCombo();
+                        }
+
+                        if (ImGui.Button("Refresh Device List"))
+                        {
+                            if (NetworkDevices != null)
+                            {
+                                NetworkDevices.Refresh();
+                                if (NetworkDevices.Count > 0)
+                                {
+                                    bool foundNewIdx = false;
+                                    for (int i = 0; i < NetworkDevices.Count; i++)
+                                    {
+                                        if (SelectedNetworkDeviceName == NetworkDevices[i].Name)
+                                        {
+                                            SelectedNetworkDeviceIdx = i;
+                                            foundNewIdx = true;
+                                        }
+                                    }
+
+                                    if (!foundNewIdx)
+                                    {
+                                        // The device previously selected is now removed, we'll default to first device in the list
+                                        SelectedNetworkDeviceIdx = 0;
+                                        SelectedNetworkDeviceName = NetworkDevices[0].Name;
+                                    }
+                                }
+                            }
                         }
 
                         ImGui.AlignTextToFramePadding();
@@ -632,6 +672,16 @@ namespace BPSR_ZDPS.Windows
                         ImGui.EndDisabled();
                         ImGui.Unindent();
 
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.Text(AppStrings.GetLocalized("Settings_CheckAlternateWipePattern"));
+                        ImGui.SameLine();
+                        ImGui.Checkbox("##CheckAlternateWipePattern", ref checkAlternateWipePattern);
+                        ImGui.Indent();
+                        ImGui.BeginDisabled(true);
+                        ImGui.TextWrapped("Include the alternate wipe pattern condition in automatic detection.\nThis is very rarely used since it's a bug on the game side.\nAn example of this is wiping to Dark Mist Denvel sword failure.");
+                        ImGui.EndDisabled();
+                        ImGui.Unindent();
+
                         ImGui.BeginDisabled(!useAutomaticWipeDetection);
 
                         ImGui.AlignTextToFramePadding();
@@ -668,7 +718,7 @@ namespace BPSR_ZDPS.Windows
                         ImGui.Indent();
                         ImGui.BeginDisabled(true);
                         //ImGui.TextWrapped("When enabled, the internal process of checking the Dead status of all players in the Encounter is allowed to overwrite the detected wipe status from the normal automatic detector.\nAllowing this to overturn results is experimental so only enable it if you run into incorrect wipe reporting.");
-                        ImGui.TextWrapped("When enabled, the new Wipe Recalcuation logic will be Disabled and the original method will be used (if 'Use Automatic Wipe Detection' if still Enabled).");
+                        ImGui.TextWrapped("When enabled, the new Wipe Recalcuation logic will be Disabled and the original method will be used (if 'Use Automatic Wipe Detection' is still Enabled).");
                         ImGui.EndDisabled();
                         ImGui.Unindent();
                         ImGui.EndDisabled();
@@ -1699,6 +1749,71 @@ namespace BPSR_ZDPS.Windows
                         ImGui.EndTabItem();
                     }
                     
+                    if (ImGui.BeginTabItem("Workarounds"))
+                    {
+                        var contentRegionAvail = ImGui.GetContentRegionAvail();
+                        ImGui.BeginChild("##WorkaroundsTabContent", new Vector2(contentRegionAvail.X, contentRegionAvail.Y - 56), ImGuiChildFlags.Borders);
+
+                        ImGui.SeparatorText("Workarounds");
+                        ImGui.BeginDisabled();
+                        ImGui.TextWrapped("These are temporary solutions to solve game related bugs.");
+                        ImGui.EndDisabled();
+                        ImGui.NewLine();
+
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.Text(AppStrings.GetLocalized("Settings_SplitSeason4RaidsWorkaround"));
+                        ImGui.SameLine();
+                        ImGui.Checkbox("##SplitSeason4RaidsWorkaround", ref splitSeason4RaidsWorkaround);
+                        ImGui.Indent();
+                        ImGui.BeginDisabled(true);
+                        ImGui.TextWrapped("When enabled, works around the game bug with Season 4 Raid Quest States preventing the raids from having their Encounters split automatically.\nThis should be Enabled until the game bug is resolved.");
+                        ImGui.EndDisabled();
+                        ImGui.Unindent();
+
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.Text(AppStrings.GetLocalized("Settings_SplitSeason4RaidWipesWorkaround"));
+                        ImGui.SameLine();
+                        ImGui.Checkbox("##SplitSeason4RaidWipesWorkaround", ref splitSeason4RaidWipesWorkaround);
+                        ImGui.Indent();
+                        ImGui.BeginDisabled(true);
+                        ImGui.TextWrapped("When enabled, works around the game bug with Season 4 Raid Quest States preventing wipes from tracking correctly.\nThis should be Enabled until the game bug is resolved.");
+                        ImGui.EndDisabled();
+                        ImGui.Unindent();
+
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.Text(AppStrings.GetLocalized("Settings_SplitSeason4RaidWipes2Workaround"));
+                        ImGui.SameLine();
+                        ImGui.Checkbox("##SplitSeason4RaidWipes2Workaround", ref splitSeason4RaidWipes2Workaround);
+                        ImGui.Indent();
+                        ImGui.BeginDisabled(true);
+                        ImGui.TextWrapped("When enabled, works around the game bug with Season 4 Raid Quest States preventing wipes from tracking correctly.\nThis is yet another method for trying to ensure all wipes are detected.\nThis should be Enabled until the game bug is resolved.");
+                        ImGui.EndDisabled();
+                        ImGui.Unindent();
+
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.Text(AppStrings.GetLocalized("Settings_SplitDarkMistFortressMobbingPhaseWorkaround"));
+                        ImGui.SameLine();
+                        ImGui.Checkbox("##SplitDarkMistFortressMobbingPhaseWorkaround", ref splitDarkMistFortressMobbingPhaseWorkaround);
+                        ImGui.Indent();
+                        ImGui.BeginDisabled(true);
+                        ImGui.TextWrapped("When enabled, works around the game bug with Dark Mist Fortress not sending the correct state when clearing the mobbing phase.");
+                        ImGui.EndDisabled();
+                        ImGui.Unindent();
+
+                        ImGui.AlignTextToFramePadding();
+                        ImGui.TextUnformatted("Enable Additional Wipe Debug Logging: ");
+                        ImGui.SameLine();
+                        ImGui.Checkbox("##EnableAdditionalWipeDebugLogging", ref enableAdditionalWipeDebugLogging);
+                        ImGui.Indent();
+                        ImGui.BeginDisabled(true);
+                        ImGui.TextWrapped("When enabled, writes additional debug logging data to try and help identify why a wipe did not get detected.");
+                        ImGui.EndDisabled();
+                        ImGui.Unindent();
+
+                        ImGui.EndChild();
+                        ImGui.EndTabItem();
+                    }
+
                     ImGui.EndTabBar();
                 }
 
@@ -1719,6 +1834,7 @@ namespace BPSR_ZDPS.Windows
                 if (ImGui.Button(AppStrings.GetLocalized("Settings_CloseBtn"), new Vector2(buttonWidth, 0)))
                 {
                     SelectedNetworkDeviceIdx = PreviousSelectedNetworkDeviceIdx;
+                    SelectedNetworkDeviceName = PreviousSelectedNetworkDeviceName;
 
                     Load();
 
@@ -1803,6 +1919,7 @@ namespace BPSR_ZDPS.Windows
             showPlayerSummonsInMeters = Settings.Instance.ShowPlayerSummonsInMeters;
             showPlayerImaginesInMeters = Settings.Instance.ShowPlayerImaginesInMeters;
             useAutomaticWipeDetection = Settings.Instance.UseAutomaticWipeDetection;
+            checkAlternateWipePattern = Settings.Instance.CheckAlternateWipePattern;
             skipTeleportStateCheckInAutomaticWipeDetection = Settings.Instance.SkipTeleportStateCheckInAutomaticWipeDetection;
             disableWipeRecalculationOverwriting = Settings.Instance.DisableWipeRecalculationOverwriting;
             useLegacyWipeDetection = Settings.Instance.UseLegacyWipeDetection;
@@ -1868,6 +1985,12 @@ namespace BPSR_ZDPS.Windows
 
             aggressiveExceptionDebugLogging = Settings.Instance.AggressiveExceptionDebugLogging;
 
+            splitSeason4RaidsWorkaround = Settings.Instance.SplitSeason4RaidsWorkaround;
+            splitSeason4RaidWipesWorkaround = Settings.Instance.SplitSeason4RaidWipesWorkaround;
+            splitSeason4RaidWipes2Workaround = Settings.Instance.SplitSeason4RaidWipes2Workaround;
+            splitDarkMistFortressMobbingPhaseWorkaround = Settings.Instance.SplitDarkMistFortressMobbingPhaseWorkaround;
+            enableAdditionalWipeDebugLogging = Settings.Instance.EnableAdditionalWipeDebugLogging;
+
             // External
             externalBPTimerEnabled = Settings.Instance.External.BPTimerSettings.ExternalBPTimerEnabled;
             externalBPTimerIncludeCharacterId = Settings.Instance.External.BPTimerSettings.ExternalBPTimerIncludeCharacterId;
@@ -1877,9 +2000,10 @@ namespace BPSR_ZDPS.Windows
         private static void Save(MainWindow mainWindow)
         {
             var io = ImGui.GetIO();
-            if (SelectedNetworkDeviceIdx != PreviousSelectedNetworkDeviceIdx || GameCapturePreference != Settings.Instance.GameCapturePreference)
+            if (SelectedNetworkDeviceIdx != PreviousSelectedNetworkDeviceIdx || SelectedNetworkDeviceName != PreviousSelectedNetworkDeviceName || GameCapturePreference != Settings.Instance.GameCapturePreference)
             {
                 PreviousSelectedNetworkDeviceIdx = SelectedNetworkDeviceIdx;
+                PreviousSelectedNetworkDeviceName = SelectedNetworkDeviceName;
 
                 MessageManager.StopCapturing();
 
@@ -1934,6 +2058,7 @@ namespace BPSR_ZDPS.Windows
             Settings.Instance.ShowPlayerSummonsInMeters = showPlayerSummonsInMeters;
             Settings.Instance.ShowPlayerImaginesInMeters = showPlayerImaginesInMeters;
             Settings.Instance.UseAutomaticWipeDetection = useAutomaticWipeDetection;
+            Settings.Instance.CheckAlternateWipePattern = checkAlternateWipePattern;
             Settings.Instance.SkipTeleportStateCheckInAutomaticWipeDetection = skipTeleportStateCheckInAutomaticWipeDetection;
             Settings.Instance.DisableWipeRecalculationOverwriting = disableWipeRecalculationOverwriting;
             Settings.Instance.UseLegacyWipeDetection = useLegacyWipeDetection;
@@ -1995,6 +2120,12 @@ namespace BPSR_ZDPS.Windows
             RendererImpl.EnableGDIBackBufferCopyCompatibility = enableGDIBackBufferCopyCompatibility;
 
             Settings.Instance.AggressiveExceptionDebugLogging = aggressiveExceptionDebugLogging;
+
+            Settings.Instance.SplitSeason4RaidsWorkaround = splitSeason4RaidsWorkaround;
+            Settings.Instance.SplitSeason4RaidWipesWorkaround = splitSeason4RaidWipesWorkaround;
+            Settings.Instance.SplitSeason4RaidWipes2Workaround = splitSeason4RaidWipes2Workaround;
+            Settings.Instance.SplitDarkMistFortressMobbingPhaseWorkaround = splitDarkMistFortressMobbingPhaseWorkaround;
+            Settings.Instance.EnableAdditionalWipeDebugLogging = enableAdditionalWipeDebugLogging;
 
             // External
             Settings.Instance.External.BPTimerSettings.ExternalBPTimerEnabled = externalBPTimerEnabled;

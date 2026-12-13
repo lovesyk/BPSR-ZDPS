@@ -87,6 +87,9 @@ namespace BPSR_ZDPS
 
             netCap.RegisterNotifyHandler((ulong)EServiceId.WorldLoginNtf, (uint)BPSR_ZDPSLib.ServiceMethods.WorldLoginNtf.NotifyEnterWorld, ProcessNotifyEnterWorld);
 
+            netCap.RegisterProxyHandler((uint)EProxyServiceId.World, (uint)BPSR_ZDPSLib.ServiceMethods.WorldProxy.UseSlot, ProcessUseSlot);
+            netCap.RegisterProxyReturnHandler((uint)EProxyServiceId.World, (uint)BPSR_ZDPSLib.ServiceMethods.WorldProxy.UseSlot, ProcessUseSlot);
+
             // Uncomment to debug print unhandled events
             //netCap.RegisterUnhandledHandler(ProcessUnhandled);
             //netCap.RegisterUnhandledProxyHandler(ProcessProxyUnhandled);
@@ -196,6 +199,25 @@ namespace BPSR_ZDPS
             if (payloadBuffer.Length == 0)
             {
                 return;
+            }
+        }
+
+        public static void ProcessUseSlot(ReadOnlySpan<byte> payloadBuffer, uint id, ExtraPacketData extraData)
+        {
+            if (payloadBuffer.Length == 0)
+            {
+                return;
+            }
+
+            var data = World.Types.UseSlot.Parser.ParseFrom(payloadBuffer);
+            if (data != null && data.VRequest != null && data.VRequest.UseType == EUseSlotType.UseSlotTypeSkill)
+            {
+                var vExtra = UseSkillParam.Parser.ParseFrom(data.VRequest.ExtraData);
+                var dto = DateTimeOffset.FromUnixTimeMilliseconds(vExtra.BeginTime);
+                if (EncounterManager.Current != null)
+                {
+                    EncounterManager.Current.NotifyUseSlotSkill(new UseSlotSkillEventArgs() { CasterUuid = AppState.PlayerUUID, SkillId = vExtra.Skillid, BeginDateTime = dto.LocalDateTime});
+                }
             }
         }
 
@@ -1660,6 +1682,8 @@ namespace BPSR_ZDPS
                 }
                 EncounterManager.Current.SetAttrKV(playerUuid, "AttrEquipData", playerEquips);
             }
+
+            PlayerMetricsWindow.LoadCharData(vData);
         }
 
         public static void ProcessSyncContainerDirtyData(ReadOnlySpan<byte> payloadBuffer, ExtraPacketData extraData)
@@ -1884,6 +1908,7 @@ namespace BPSR_ZDPS
                         long foundDeathMarkerUUID = 0;
                         long foundReviveMarkerUUID = 0;
                         long foundWipeMarkerUUID = 0;
+                        bool foundOtherWipeMarker = false;
                         BuffEvent? foundWipeMarker = null;
 
                         if (character.Value.RecentBuffEventHistory.Count > 0)
@@ -1920,12 +1945,99 @@ namespace BPSR_ZDPS
                                         foundWipeMarkerUUID = recentBuff.Value.Uuid;
                                     }
                                 }
+                                else if (recentBuff.Value.BaseId == 900122 && Settings.Instance.CheckAlternateWipePattern)
+                                {
+                                    // There are a few rare cases where this reset is incorrectly used for a wipe
+                                    // To handle these, those cases should always have a matching player state pattern
+                                    // In this case, StateRes must come directly before StateTelePort
+                                    bool didRes = false;
+                                    foreach (var state in PlayerStateHistory)
+                                    {
+                                        if (state == EActorState.ActorStateResurrection)
+                                        {
+                                            didRes = true;
+                                        }
+                                        else if (state == EActorState.ActorStateTelePort)
+                                        {
+                                            if (didRes)
+                                            {
+                                                foundWipeMarker = recentBuff.Value;
+                                                foundWipeMarkerUUID = recentBuff.Value.Uuid;
+                                                foundOtherWipeMarker = true;
+                                            }
+                                        }
+                                        else
+                                        {
+                                            didRes = false;
+                                        }
+                                    }
+                                }
                             }
                         }
 
-                        if (foundDeathMarkerUUID > 0 && foundWipeMarkerUUID > 0 && foundDeathMarkerUUID < foundWipeMarkerUUID && foundWipeMarker != null)
+                        if (EncounterManager.LevelPlayType == 18 && foundWipeMarkerUUID > 0 && foundWipeMarker != null)
                         {
-                            if (foundWipeMarker.EventAddTime.TotalSeconds < 2 || EncounterManager.Current.StartTime.AddSeconds(1) > foundWipeMarker.AddDateTime)
+                            // HACK: This may prove safe enough for now but it's not reliable long term and the reason why this wipe pattern isn't working in the raids should be found
+                            // The pattern does occur but it's possible buff history may push it out too soon.
+                            if (Settings.Instance.SplitSeason4RaidWipesWorkaround)
+                            {
+                                if (foundWipeMarker.EventAddTime.Add(TimeSpan.FromSeconds(1.0)).TotalSeconds <= currentEncounterDuration.TotalSeconds)
+                                {
+                                    Log.Debug("Encounter Wipe Reset buff was found and duration was hit (in Raid), creating a new Encounter now");
+                                    EncounterManager.Current.SetWipeState(true);
+                                    EncounterManager.StartEncounter(false, EncounterStartReason.Wipe);
+                                    return;
+                                }
+                            }
+                        }
+
+                        // HACK: Yet another method for trying to identify Season 4 Raid wipes as they are not consistent at all for some reason
+                        if (Settings.Instance.SplitSeason4RaidWipesWorkaround && EncounterManager.LevelPlayType == 18)
+                        {
+                            switch (EncounterManager.LevelMapId)
+                            {
+                                case 13031:
+                                case 13032:
+                                case 13033:
+                                    {
+                                        if (foundDeathMarkerUUID > 0 || foundReviveMarkerUUID > 0)
+                                        {
+                                            foreach (var history in BattleStateMachine.DungeonTargetDataHistory.AsValueEnumerable())
+                                            {
+                                                if (history.Key.TargetId == 1301101)
+                                                {
+                                                    var duration = (DateTime.Now - history.Value).Duration();
+                                                    if (duration <= TimeSpan.FromSeconds(10))
+                                                    {
+                                                        // Player has died recently and the boss selection target was within the past 10 seconds
+                                                        // This is almost certainly a wipe that has happened
+
+                                                        Log.Debug("Encounter Death or Revive buff was found and Dungeon Target Selection was hit within duration for a wipe, creating a new Encounter now");
+                                                        EncounterManager.Current.SetWipeState(true);
+                                                        EncounterManager.StartEncounter(false, EncounterStartReason.Wipe);
+                                                        return;
+                                                    }
+                                                    else
+                                                    {
+                                                        if (Settings.Instance.EnableAdditionalWipeDebugLogging)
+                                                        {
+                                                            Log.Debug($"Encounter Death ({foundDeathMarkerUUID}) or Revive ({foundReviveMarkerUUID}) buff found but Season 4 Raid timeout was not in range: {DateTime.Now} - {history.Value} : {duration}");
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        break;
+                                    }
+                                default:
+                                    break;
+                            }
+                        }
+
+                        if (foundOtherWipeMarker || (foundDeathMarkerUUID > 0 && foundWipeMarkerUUID > 0 && foundDeathMarkerUUID < foundWipeMarkerUUID) && foundWipeMarker != null)
+                        {
+                            // TODO: Commented out second safety condition for now, will need to unify DateTimes across the board to prevent DST and time-zone differences from impacting it
+                            if (foundWipeMarker.EventAddTime.TotalSeconds < 2)// || EncounterManager.Current.StartTime.AddSeconds(1) > foundWipeMarker.AddDateTime)
                             {
                                 // Some dungeons incorrectly send this buff on Start, this should let us ignore it
                                 EncounterManager.Current.SetWipeState(false);
@@ -1938,12 +2050,20 @@ namespace BPSR_ZDPS
 
                             // This buff indicates a wipe is actively occurring.
                             // There are a few events that will occur over the next several seconds so we delay to let them register into the current event
-                            if (foundWipeMarker.EventAddTime.Add(TimeSpan.FromSeconds(1.0)).TotalSeconds <= currentEncounterDuration.TotalSeconds)
+                            var delayTime = foundWipeMarker.EventAddTime.Add(TimeSpan.FromSeconds(1.0)).TotalSeconds;
+                            if (delayTime <= currentEncounterDuration.TotalSeconds)
                             {
                                 Log.Debug($"Encounter Wipe Reset buff was found and duration was hit, creating a new Encounter now");
                                 EncounterManager.Current.SetWipeState(true);
                                 EncounterManager.StartEncounter(false, EncounterStartReason.Wipe);
                                 return;
+                            }
+                            else
+                            {
+                                if (Settings.Instance.EnableAdditionalWipeDebugLogging)
+                                {
+                                    Log.Debug($"Encounter Wipe Reset buff was found but delay has not completed ({delayTime} > {currentEncounterDuration.TotalSeconds})");
+                                }
                             }
                         }
                     }

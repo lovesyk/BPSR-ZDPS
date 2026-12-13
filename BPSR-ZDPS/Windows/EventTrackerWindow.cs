@@ -67,6 +67,8 @@ namespace BPSR_ZDPS.Windows
         static string AttributeFilterText = "";
         static KeyValuePair<string, FAttrValueData>[]? AttributeFilterMatches;
 
+        static string TrackerNameFilter = "";
+
         static bool ShowDebugLogWindow = false;
         static bool DebugLogAutoScroll = true;
         static ConcurrentQueue<string> DebugEventTrackerLog = new();
@@ -430,6 +432,8 @@ namespace BPSR_ZDPS.Windows
                             {
                                 PersistentTrackerCount = eventTracker.Value.IdTracker;
                             }
+
+                            eventTracker.Value.HandleMigrations();
                         }
                     }
                 }
@@ -511,6 +515,9 @@ namespace BPSR_ZDPS.Windows
             e.Encounter.SkillActivated -= Encounter_SkillActivated;
             //e.Encounter.AttributeUpdated -= Encounter_AttributeUpdated;
             e.Encounter.SceneEvent -= Encounter_SceneEvent;
+            //e.Encounter.DamageEvent -= Encounter_DamageEvent;
+            //e.Encounter.HealingEvent -= Encounter_HealingEvent;
+            e.Encounter.UseSlotSkillEvent -= Encounter_UseSlotSkillEvent;
         }
 
         private static void EncounterManager_EncounterStart(EncounterStartEventArgs e)
@@ -561,6 +568,10 @@ namespace BPSR_ZDPS.Windows
             EncounterManager.Current.SceneEvent += Encounter_SceneEvent;
             EncounterManager.Current.DamageEvent -= Encounter_DamageEvent;
             EncounterManager.Current.DamageEvent += Encounter_DamageEvent;
+            EncounterManager.Current.HealingEvent -= Encounter_HealingEvent;
+            EncounterManager.Current.HealingEvent += Encounter_HealingEvent;
+            EncounterManager.Current.UseSlotSkillEvent -= Encounter_UseSlotSkillEvent;
+            EncounterManager.Current.UseSlotSkillEvent += Encounter_UseSlotSkillEvent;
         }
 
         public static void AddDebugLog(string log)
@@ -747,7 +758,13 @@ namespace BPSR_ZDPS.Windows
                             //eventTracker.EventData.Add(e.EntityUuid, eventData);
                         }
 
-                        if (((eventTracker.TrackedBuffId == e.BaseId || (eventTracker.OverrideTrackedId ? eventTracker.OverrideTrackedIdValue == e.BaseId : false)) && (eventTracker.EventSourceMustBeSelf ? AppState.PlayerUUID == e.FireUuid : true))
+                        int actualTrackedId = eventTracker.TrackedBuffId;
+                        if (eventTracker.OverrideTrackedId)
+                        {
+                            actualTrackedId = eventTracker.OverrideTrackedIdValue;
+                        }
+
+                        if ((actualTrackedId == e.BaseId && (eventTracker.EventSourceMustBeSelf ? AppState.PlayerUUID == e.FireUuid : true))
                             || (eventData != null && e.BuffUuid != 0 && eventData.Uuid == e.BuffUuid))
                         {
                             if (eventTracker.BuffEvents.Contains(e.BuffEventType))
@@ -960,14 +977,14 @@ namespace BPSR_ZDPS.Windows
                                 //System.Diagnostics.Debug.WriteLine($"{e.BuffEventType} ({eventData.Uuid}) {eventTracker.Name} - Dur={e.Duration}, Upd={e.UpdateDateTime}, Add={eventData.Added}, Rmv={eventData.Removed}");
                             }
                         }
-                        else if (eventTracker.HideTrackerCondition == EHideTrackerCondition.HideOnOtherBuffEvent && eventTracker.HideOnOtherBuffId == e.BaseId
-                            || eventData != null && e.BuffUuid != 0 && eventData.HideOnOtherBuffUuid == e.BuffUuid)
+                        else if (eventTracker.HideTrackerCondition == EHideTrackerCondition.HideOnOtherBuffEvent && eventTracker.HideOnOtherBuffIdValues.Contains(e.BaseId)
+                            || eventData != null && e.BuffUuid != 0 && eventData.HideOnOtherBuffUuids.Contains(e.BuffUuid))
                         {
                             if (e.BuffEventType == EBuffEventType.BuffEventAddTo)
                             {
                                 if (eventData != null)
                                 {
-                                    eventData.HideOnOtherBuffUuid = e.BuffUuid;
+                                    eventData.HideOnOtherBuffUuids.Add(e.BuffUuid);
 
                                     if (eventTracker.OnOtherBuffGain == EOtherBuffEventAction.Show)
                                     {
@@ -1010,6 +1027,18 @@ namespace BPSR_ZDPS.Windows
                     }
                 }
             }
+        }
+
+        private static void Encounter_UseSlotSkillEvent(object sender, UseSlotSkillEventArgs e)
+        {
+            var args = new SkillActivatedEventArgs()
+            {
+                CasterUuid = e.CasterUuid,
+                SkillId = e.SkillId,
+                ActivationDateTime = e.BeginDateTime,
+                IsUseSlot = true,
+            };
+            Encounter_SkillActivated(sender, args);
         }
 
         private static void Encounter_SkillActivated(object sender, SkillActivatedEventArgs e)
@@ -1083,6 +1112,25 @@ namespace BPSR_ZDPS.Windows
                     }
 
                     bool shouldHandle = CheckIfShouldHandleEvent(eventTracker, e.CasterUuid);
+
+                    if (e.IsUseSlot)
+                    {
+                        if (!eventTracker.UseSlotSkillEvent)
+                        {
+                            continue;
+                        }
+                        if (eventTracker.TrackedEntityType != ETrackedEntityType.Self)
+                        {
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        if (eventTracker.UseSlotSkillEvent)
+                        {
+                            continue;
+                        }
+                    }
 
                     if (shouldHandle)
                     {
@@ -1168,7 +1216,7 @@ namespace BPSR_ZDPS.Windows
                                 }
 
                                 // TODO: MaxEnergyChargeNum can be Negative to indicate the skill starts with no extra charges, but can gain them
-                                if (matched.MaxEnergyChargeNum > 0)
+                                if (matched.MaxEnergyChargeNum > 0 && !eventTracker.SkipSkillChargeHandling)
                                 {
                                     // TODO: When Charges are used, need to store the activation of each one
                                     // This will allow us to calculate per-charge remaining time
@@ -1294,6 +1342,16 @@ namespace BPSR_ZDPS.Windows
                                 }
                             }
 
+                            eventData.Layers += 1;
+
+                            if (eventTracker.ShouldResetLayersAtMaxValue)
+                            {
+                                if (eventTracker.ResetLayersAtMaxValue > 0 && eventData.Layers >= eventTracker.ResetLayersAtMaxValue)
+                                {
+                                    eventData.Layers = 0;
+                                }
+                            }
+
                             if (eventTracker.OverrideDuration)
                             {
                                 eventData.Cooldown = new(eventTracker.DurationOverrideValue, 0, 0);
@@ -1306,7 +1364,7 @@ namespace BPSR_ZDPS.Windows
 
                             if (eventTracker.DebugLogTracker)
                             {
-                                AddDebugLog($"{DateTime.Now} Skill Event SkillActivated ({e.SkillId}) FromUUID={e.CasterUuid} Name={eventTracker.Name} MaxCharges={skillEventData.MaxCharges} ChargesTimesCount={skillEventData.ChargeTimes.Count} AppliedDur={skillEventData.Cooldown.BaseDuration}");
+                                AddDebugLog($"{DateTime.Now} Skill Event SkillActivated ({e.SkillId}) FromUUID={e.CasterUuid} Name={eventTracker.Name} MaxCharges={skillEventData.MaxCharges} ChargesTimesCount={skillEventData.ChargeTimes.Count} AppliedDur={skillEventData.Cooldown.BaseDuration} Layers={eventData.Layers} IsUseSlot={e.IsUseSlot}");
                             }
 
                             eventData.Cooldown.StartOrUpdate(e.ActivationDateTime.ToUniversalTime());
@@ -1746,6 +1804,16 @@ namespace BPSR_ZDPS.Windows
                                 eventData.Cooldown = new(bossDbm.Duration, 0, 0);
                             }
 
+                            eventData.Layers += 1;
+
+                            if (eventTracker.ShouldResetLayersAtMaxValue)
+                            {
+                                if (eventTracker.ResetLayersAtMaxValue > 0 && eventData.Layers >= eventTracker.ResetLayersAtMaxValue)
+                                {
+                                    eventData.Layers = 0;
+                                }
+                            }
+
                             if (eventData.Cooldown == null)
                             {
                                 eventData.Cooldown = new(0, 0, 0);
@@ -1756,7 +1824,7 @@ namespace BPSR_ZDPS.Windows
 
                             if (eventTracker.DebugLogTracker)
                             {
-                                DebugEventTrackerLog.Enqueue($"{DateTime.Now} Skill Event SceneEvent [BossWarning] ({bossDbm.SkillId}) FromUUID={bossUuid} Name={eventTracker.Name} AppliedDur={eventData.Cooldown.BaseDuration} ServerTime={serverTime}");
+                                DebugEventTrackerLog.Enqueue($"{DateTime.Now} Skill Event SceneEvent [BossWarning] ({bossDbm.SkillId}) FromUUID={bossUuid} Name={eventTracker.Name} AppliedDur={eventData.Cooldown.BaseDuration} ServerTime={serverTime} Layers={eventData.Layers}");
                             }
 
                             // TODO: Currently we're reusing the BuffType to turn this bar red
@@ -1841,6 +1909,16 @@ namespace BPSR_ZDPS.Windows
                                 }
                             }
 
+                            eventData.Layers += 1;
+
+                            if (eventTracker.ShouldResetLayersAtMaxValue)
+                            {
+                                if (eventTracker.ResetLayersAtMaxValue > 0 && eventData.Layers >= eventTracker.ResetLayersAtMaxValue)
+                                {
+                                    eventData.Layers = 0;
+                                }
+                            }
+
                             if (eventTracker.OverrideDuration)
                             {
                                 eventData.Cooldown = new(eventTracker.DurationOverrideValue, 0, 0);
@@ -1855,7 +1933,7 @@ namespace BPSR_ZDPS.Windows
 
                             if (eventTracker.DebugLogTracker)
                             {
-                                DebugEventTrackerLog.Enqueue($"{DateTime.Now} Skill Event SceneEvent [NoticeTip] ({noticeTip.MessageId}) FromUUID={bossUuid} Name={eventTracker.Name} AppliedDur={eventData.Cooldown.BaseDuration}");
+                                DebugEventTrackerLog.Enqueue($"{DateTime.Now} Skill Event SceneEvent [NoticeTip] ({noticeTip.MessageId}) FromUUID={bossUuid} Name={eventTracker.Name} AppliedDur={eventData.Cooldown.BaseDuration} Layers={eventData.Layers}");
                             }
 
                             eventData.Cooldown.StartOrUpdate(startTime);
@@ -1895,6 +1973,11 @@ namespace BPSR_ZDPS.Windows
                     if (shouldHandle)
                     {
                         if (!eventTracker.SkillEvents.Contains(ESkillEventTrackingType.DamageEvent))
+                        {
+                            continue;
+                        }
+
+                        if (eventTracker.EventTargetMustBeSelf && AppState.PlayerUUID != e.TargetUuid)
                         {
                             continue;
                         }
@@ -1947,6 +2030,14 @@ namespace BPSR_ZDPS.Windows
 
                             eventData.Layers += 1;
 
+                            if (eventTracker.ShouldResetLayersAtMaxValue)
+                            {
+                                if (eventTracker.ResetLayersAtMaxValue > 0 && eventData.Layers >= eventTracker.ResetLayersAtMaxValue)
+                                {
+                                    eventData.Layers = 0;
+                                }
+                            }
+
                             if (eventTracker.OverrideDuration)
                             {
                                 eventData.Cooldown = new(eventTracker.DurationOverrideValue, 0, 0);
@@ -1959,7 +2050,136 @@ namespace BPSR_ZDPS.Windows
 
                             if (eventTracker.DebugLogTracker)
                             {
-                                DebugEventTrackerLog.Enqueue($"{DateTime.Now} Damage Event ({e.SkillId}) AttackerUUID={e.AttackerUuid} TargetUUID={e.TargetUuid} HitEventId={e.HitEventId} IsKillingBlow={e.IsKillingBlow}");
+                                DebugEventTrackerLog.Enqueue($"{DateTime.Now} Damage Event ({e.SkillId}) AttackerUUID={e.AttackerUuid} TargetUUID={e.TargetUuid} HitEventId={e.HitEventId} IsKillingBlow={e.IsKillingBlow} Layers={eventData.Layers}");
+                            }
+
+                            // TODO: Currently we're reusing the BuffType to turn this bar red
+                            // This should however use a Skill-specific variable to handle hostility assignment
+                            eventData.BuffType = DataTypes.Enum.EBuffType.Debuff;
+
+                            eventData.Cooldown.StartOrUpdate(DateTime.UtcNow);
+
+                            var rw = GetEnabledRaidWarning(eventTracker, ERaidWarningActivationType.OnGain);
+
+                            if (rw != null)
+                            {
+                                bool didRaidWarning = HandleRaidWarnings(rw, eventTracker, eventData, eventData.OwnerEntityUuid, eventData.SourceEntityUuid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void Encounter_HealingEvent(object sender, HealingEventArgs e)
+        {
+            foreach (var eventContainer in EventTrackerContainers)
+            {
+                if (!eventContainer.Value.IsContainerEnabled)
+                {
+                    continue;
+                }
+
+                foreach (var eventTrackerKVP in eventContainer.Value.EventTrackers)
+                {
+                    var eventTracker = eventTrackerKVP.Value;
+
+                    if (eventTracker.TrackerType != ETrackerType.Skills)
+                    {
+                        continue;
+                    }
+
+                    if (!eventTracker.LoadEvents.AllowHealingEventsOutsideCombat)
+                    {
+                        if (e.FirstDamageTimeStamp == null)
+                        {
+                            continue;
+                        }
+                    }
+
+                    bool shouldHandle = CheckIfShouldHandleEvent(eventTracker, e.AttackerUuid);
+
+                    if (shouldHandle)
+                    {
+                        if (!eventTracker.SkillEvents.Contains(ESkillEventTrackingType.HealingEvent))
+                        {
+                            continue;
+                        }
+
+                        if (eventTracker.EventTargetMustBeSelf && AppState.PlayerUUID != e.TargetUuid)
+                        {
+                            continue;
+                        }
+
+                        if (e.SkillId == eventTracker.TrackedSkillId && (eventTracker.OverrideTrackedId ? e.HitEventId == eventTracker.OverrideTrackedIdValue : true))
+                        {
+                            eventTracker.EventData.TryGetValue(e.TargetUuid, out var eventData);
+
+                            if (eventData == null)
+                            {
+                                //eventData = new SkillEventData();
+                                eventData = new EventData();
+                                eventTracker.EventData.TryAdd(e.TargetUuid, eventData);
+                            }
+
+                            //SkillEventData skillEventData = eventData as SkillEventData;
+
+                            eventData.IsHidden = false;
+
+                            eventData.OwnerEntityUuid = e.TargetUuid;
+                            eventData.SourceEntityUuid = e.AttackerUuid;
+
+                            if (HelperMethods.DataTables.Skills.Data.TryGetValue(eventTracker.TrackedSkillId.ToString(), out var matched))
+                            {
+                                if (string.IsNullOrEmpty(eventTracker.Name) || eventTracker.Name != matched.Name)
+                                {
+                                    eventTracker.Name = matched.Name;
+                                }
+
+                                string matchedIconName = matched.GetIconName();
+                                if (!string.IsNullOrEmpty(matchedIconName))
+                                {
+                                    string baseDir = "Skills";
+                                    if (matched.IsRoleSlot())
+                                    {
+                                        baseDir = "Skills_Imagines";
+                                    }
+                                    string resolvedIconName = Path.Combine(baseDir, matchedIconName);
+                                    if (eventTracker.IconPath != resolvedIconName)
+                                    {
+                                        eventTracker.UpdateIconData(matchedIconName, true);
+                                    }
+                                }
+
+                                if (!string.IsNullOrEmpty(matched.Desc) && eventTracker.Desc != matched.Desc)
+                                {
+                                    eventTracker.Desc = matched.Desc;
+                                }
+                            }
+
+                            eventData.Layers += 1;
+
+                            if (eventTracker.ShouldResetLayersAtMaxValue)
+                            {
+                                if (eventTracker.ResetLayersAtMaxValue > 0 && eventData.Layers >= eventTracker.ResetLayersAtMaxValue)
+                                {
+                                    eventData.Layers = 0;
+                                }
+                            }
+
+                            if (eventTracker.OverrideDuration)
+                            {
+                                eventData.Cooldown = new(eventTracker.DurationOverrideValue, 0, 0);
+                            }
+
+                            if (eventData.Cooldown == null)
+                            {
+                                eventData.Cooldown = new(0, 0, 0);
+                            }
+
+                            if (eventTracker.DebugLogTracker)
+                            {
+                                DebugEventTrackerLog.Enqueue($"{DateTime.Now} Healing Event ({e.SkillId}) AttackerUUID={e.AttackerUuid} TargetUUID={e.TargetUuid} HitEventId={e.HitEventId} Layers={eventData.Layers}");
                             }
 
                             // TODO: Currently we're reusing the BuffType to turn this bar red
@@ -2298,6 +2518,13 @@ namespace BPSR_ZDPS.Windows
                                 skipContainer = false;
                                 break;
                             }
+                            else
+                            {
+                                if (tracker.Value.LoadEvents.ClearDataWhenShouldNotLoad && tracker.Value.EventData != null && tracker.Value.EventData.Count > 0)
+                                {
+                                    tracker.Value.EventData.Clear();
+                                }
+                            }
                         }
 
                         if (skipContainer)
@@ -2463,6 +2690,10 @@ namespace BPSR_ZDPS.Windows
                         {
                             if (!eventTrackerKVP.Value.LoadEvents.CheckShouldLoad())
                             {
+                                if (eventTrackerKVP.Value.LoadEvents.ClearDataWhenShouldNotLoad && eventTrackerKVP.Value.EventData != null && eventTrackerKVP.Value.EventData.Count > 0)
+                                {
+                                    eventTrackerKVP.Value.EventData.Clear();
+                                }
                                 continue;
                             }
 
@@ -2793,7 +3024,7 @@ namespace BPSR_ZDPS.Windows
                                         ImGui.PushStyleColor(ImGuiCol.Text, eventTracker.LayersTextColor);
                                     }
                                     ImGui.PushFont(null, eventTracker.LayerSize);
-                                    if (skillEventData != null)
+                                    if (skillEventData != null && !eventTracker.SkipSkillChargeHandling)
                                     {
                                         int chargesInQueue = skillEventData.ChargeTimes.Count;
                                         foreach (var chargeTime in skillEventData.ChargeTimes)
@@ -2900,7 +3131,7 @@ namespace BPSR_ZDPS.Windows
                                         ImGui.PushStyleColor(ImGuiCol.Text, eventTracker.LayersTextColor);
                                     }
                                     ImGui.PushFont(null, eventTracker.LayerSize);
-                                    if (skillEventData != null)
+                                    if (skillEventData != null && !eventTracker.SkipSkillChargeHandling)
                                     {
                                         int chargesInQueue = skillEventData.ChargeTimes.Count;
                                         foreach (var chargeTime in skillEventData.ChargeTimes)
@@ -3011,7 +3242,7 @@ namespace BPSR_ZDPS.Windows
                                             remainingPct = 1.0f - eventData.Cooldown.GetProgressPercent();
                                         }
 
-                                        if (eventData.Cooldown != null && skillEventData != null && skillEventData.ChargeTimes.Count > 0)
+                                        if (eventData.Cooldown != null && skillEventData != null && skillEventData.ChargeTimes.Count > 0 && !eventTracker.SkipSkillChargeHandling)
                                         {
                                             DateTime? lastFinish = null;
                                             foreach (var chargeTime in skillEventData.ChargeTimes)
@@ -3073,6 +3304,11 @@ namespace BPSR_ZDPS.Windows
                                                 {
                                                     remainingPct = ((float)eventData.Layers / (float)eventTracker.LayersForDurationMaxValue);
                                                     remainingSeconds = eventTracker.LayersForDurationMaxValue;
+                                                }
+                                                else if (eventData.Layers == eventTracker.LayersForDurationMaxValue && eventTracker.LayersForDurationMaxValue > 0)
+                                                {
+                                                    remainingPct = 1.0f;
+                                                    remainingSeconds = eventData.Layers;
                                                 }
                                                 if (remainingPct < 0)
                                                 {
@@ -4459,6 +4695,18 @@ namespace BPSR_ZDPS.Windows
                                 }
                                 ImGui.SetItemTooltip($"Copies Container '{container.Value.ContainerName}' like a Preset to the clipboard.");
 
+                                if (ImGui.MenuItem("Copy Container To Clipboard As File"))
+                                {
+                                    uint tempTrackerId = 0;
+                                    var newContainer = ((TrackerContainer)container.Value.Clone(0, ref tempTrackerId));
+
+                                    string tempFilePath = Path.Combine(Path.GetTempPath(), "ZDPS_Tracker.json");
+                                    File.WriteAllText(tempFilePath, JsonConvert.SerializeObject(newContainer));
+
+                                    User32.CopyFileToClipboard(tempFilePath);
+                                }
+                                ImGui.SetItemTooltip($"Copies Container '{container.Value.ContainerName}' like a Preset but as a file to the clipboard.");
+
                                 ImGui.Separator();
 
                                 if (ImGui.MenuItem("Duplicate Container"))
@@ -4737,12 +4985,18 @@ namespace BPSR_ZDPS.Windows
                         EventTrackerContainers.Clear();
                         foreach (var container in optimizedEventContainers)
                         {
+                            container.Value.HasLoadedSaveDataOnce = false;
                             EventTrackerContainers.Add(container.Key, container.Value);
                         }
                         windowSettings.ContainerPositions.Clear();
                         foreach (var containerPos in optimizedContainerPositions)
                         {
                             windowSettings.ContainerPositions.Add(containerPos.Key, containerPos.Value);
+                            var window = ImGuiP.FindWindowByID(ImGuiP.ImHashStr($"{containerPos.Key}"));
+                            if (!window.IsNull)
+                            {
+                                ImGuiP.SetWindowPos(window, containerPos.Value, ImGuiCond.Always);
+                            }
                         }
                         System.Diagnostics.Debug.WriteLine("Optimized Event Tracker Database!");
                     }
@@ -5087,7 +5341,10 @@ namespace BPSR_ZDPS.Windows
                             pos[1] = posArray[1];
 
                             var window = ImGuiP.FindWindowByID(ImGuiP.ImHashStr($"{ActiveTrackerContainer.IdTracker}"));
-                            ImGuiP.SetWindowPos(window, pos, ImGuiCond.Always);
+                            if (!window.IsNull)
+                            {
+                                ImGuiP.SetWindowPos(window, pos, ImGuiCond.Always);
+                            }
                         }
                         ImGui.PopStyleColor(2);
 
@@ -5119,143 +5376,267 @@ namespace BPSR_ZDPS.Windows
 
             ImGui.SeparatorText("Event Trackers"u8);
 
-            if (ImGui.BeginListBox("##TrackersListbox", new Vector2(ImGui.GetContentRegionAvail().X, 140 * DpiScaling.Scale)))
+            if (ImGui.BeginChild("##ResizingTrackersListBox", new Vector2(ImGui.GetContentRegionAvail().X, 140 * DpiScaling.Scale), ImGuiChildFlags.ResizeY))
             {
-                int idx = 0;
-                foreach (var eventTracker in ActiveTrackerContainer.EventTrackers.AsValueEnumerable())
+                ImGui.SetNextItemWidth(-1);
+                if (ImGui.InputTextWithHint("##TrackerNameFilterInput", "Filter By Tracker Name", ref TrackerNameFilter, 128))
                 {
-                    bool isSelected = ActiveTrackedEventEntryIdx == idx;
-                    ImGuiSelectableFlags highlight = isSelected ? ImGuiSelectableFlags.Highlight : ImGuiSelectableFlags.None;
 
-                    if (ImGui.Selectable($"{eventTracker.Value.TrackerName}##TrackerEntry_{idx}", true, ImGuiSelectableFlags.SpanAllColumns | highlight | ImGuiSelectableFlags.AllowOverlap))
+                }
+                ImGui.SetItemTooltip("Matched Trackers will turn green and the rest will turn gray.");
+                if (ImGui.BeginListBox("##TrackersListbox", new Vector2(ImGui.GetContentRegionAvail().X, -1)))
+                {
+                    bool queuedReorder = false;
+                    int movingIdx = -1;
+                    int targetIdx = -1;
+                    int idx = 0;
+                    foreach (var eventTracker in ActiveTrackerContainer.EventTrackers.AsValueEnumerable())
                     {
-                        ActiveTrackedEventEntryIdx = idx;
-                        ActiveTrackedEventEntry = eventTracker.Value;
-                    }
-                    if (ImGui.BeginDragDropSource(ImGuiDragDropFlags.None))
-                    {
-                        unsafe
-                        {
-                            ImGui.SetDragDropPayload("TrackedEvent", (void*)IntPtr.Zero, 0);
-                        }
-                        // Forcefully set the Tracker we're dragging as the Active Selected one so we can query it on the drop event
-                        ActiveTrackedEventEntryIdx = idx;
-                        ActiveTrackedEventEntry = eventTracker.Value;
+                        bool isSelected = ActiveTrackedEventEntryIdx == idx;
+                        ImGuiSelectableFlags highlight = isSelected ? ImGuiSelectableFlags.Highlight : ImGuiSelectableFlags.None;
 
-                        // Preview element
-                        string dropAction = "Moving";
-                        if (ImGui.IsKeyDown(ImGuiKey.ModCtrl))
+                        bool isFilterActive = TrackerNameFilter.Length > 0;
+                        bool isFilterMatched = eventTracker.Value.TrackerName.Contains(TrackerNameFilter, StringComparison.OrdinalIgnoreCase);
+                        if (isFilterActive)
                         {
-                            dropAction = "Copying";
-                        }
-                        ImGui.TextUnformatted($"{dropAction} Tracker '{eventTracker.Value.TrackerName}'{(!string.IsNullOrEmpty(DragDropTargetName) ? $" to '{DragDropTargetName}'" : "")}");
-
-                        ImGui.EndDragDropSource();
-                    }
-                    if (ImGui.BeginItemTooltip())
-                    {
-                        ImGui.TextUnformatted($"IdTracker: {eventTracker.Value.IdTracker}");
-                        ImGui.TextUnformatted($"TrackerType: {eventTracker.Value.TrackerType}");
-
-                        if (eventTracker.Value.TrackerType == ETrackerType.Buffs)
-                        {
-                            ImGui.TextUnformatted($"Buff ID: {eventTracker.Value.TrackedBuffId}");
-                            ImGui.TextUnformatted($"Buff Name: {eventTracker.Value.Name}");
-                        }
-                        else if (eventTracker.Value.TrackerType == ETrackerType.Skills)
-                        {
-                            ImGui.TextUnformatted($"Skill ID: {eventTracker.Value.TrackedSkillId}");
-                            ImGui.TextUnformatted($"Skill Name: {eventTracker.Value.Name}");
-                        }
-                        else if (eventTracker.Value.TrackerType == ETrackerType.Attributes)
-                        {
-                            ImGui.TextUnformatted($"Attribute Name: {eventTracker.Value.TrackedAttributeName}");
+                            if (isFilterMatched)
+                            {
+                                ImGui.PushStyleColor(ImGuiCol.Text, Colors.Green);
+                            }
+                            else
+                            {
+                                ImGui.PushStyleColor(ImGuiCol.Text, Colors.Gray);
+                            }
                         }
 
-                        ImGui.TextUnformatted($"Who To Track: {eventTracker.Value.TrackedEntityType}");
-
-                        if (eventTracker.Value.DebugLogTracker)
+                        if (ImGui.Selectable($"{eventTracker.Value.TrackerName}##TrackerEntry_{idx}", true, ImGuiSelectableFlags.SpanAllColumns | highlight | ImGuiSelectableFlags.AllowOverlap))
                         {
-                            ImGui.PushStyleColor(ImGuiCol.Text, Colors.Red);
-                            ImGui.TextUnformatted("Debug Tracker: Enabled");
+                            ActiveTrackedEventEntryIdx = idx;
+                            ActiveTrackedEventEntry = eventTracker.Value;
+                        }
+
+                        if (isFilterActive)
+                        {
                             ImGui.PopStyleColor();
                         }
 
-                        ImGui.EndTooltip();
-                    }
-                    if (ImGui.BeginPopupContextItem())
-                    {
-                        if (ImGui.MenuItem("Copy Tracker To Clipboard"))
+                        if (ImGui.BeginDragDropSource(ImGuiDragDropFlags.None))
                         {
-                            // Create a cleaned version of the Tracker that is dependency-free before it is copied
-                            var newTracker = (TrackedEventEntry)eventTracker.Value.Clone(0);
-                            ImGui.SetClipboardText(JsonConvert.SerializeObject(newTracker));
-                        }
-                        ImGui.SetItemTooltip($"Copies Tracker '{eventTracker.Value.Name}' like a Preset to the clipboard.");
-
-                        ImGui.Separator();
-
-                        // TODO: Surface errors up to the UI so the user is aware why nothing happened
-                        if (ImGui.MenuItem("Import Tracker From Clipboard"))
-                        {
-                            try
+                            unsafe
                             {
-                                var newTrackerSrc = JsonConvert.DeserializeObject<TrackedEventEntry>(ImGui.GetClipboardTextS());
-                                if (newTrackerSrc != null)
+                                ImGui.SetDragDropPayload("TrackedEvent", (void*)IntPtr.Zero, 0);
+                            }
+                            // Forcefully set the Tracker we're dragging as the Active Selected one so we can query it on the drop event
+                            ActiveTrackedEventEntryIdx = idx;
+                            ActiveTrackedEventEntry = eventTracker.Value;
+
+                            // Preview element
+                            string dropAction = "Moving";
+                            if (ImGui.IsKeyDown(ImGuiKey.ModCtrl))
+                            {
+                                dropAction = "Copying";
+                            }
+                            ImGui.TextUnformatted($"{dropAction} Tracker '{eventTracker.Value.TrackerName}'{(!string.IsNullOrEmpty(DragDropTargetName) ? $" to '{DragDropTargetName}'" : "")}");
+
+                            ImGui.EndDragDropSource();
+                        }
+                        ImGui.PushStyleColor(ImGuiCol.DragDropTarget, Colors.LightBlue_Transparent);
+                        if (ImGui.BeginDragDropTarget())
+                        {
+                            var payload = ImGui.AcceptDragDropPayload("TrackedEvent", ImGuiDragDropFlags.AcceptBeforeDelivery | ImGuiDragDropFlags.AcceptNoDrawDefaultRect);
+
+                            if (!payload.IsNull)
+                            {
+                                var min = ImGui.GetItemRectMin();// - ImGui.GetStyle().ItemSpacing;
+                                var max = ImGui.GetItemRectMax();// + ImGui.GetStyle().ItemSpacing;
+                                float midY = (min.Y + max.Y) * 0.5f;
+                                float mouseY = ImGui.GetIO().MousePos.Y;
+                                bool insertBefore = mouseY < midY;
+
+                                float lineY = insertBefore ? min.Y : max.Y;
+
+                                ImGui.GetWindowDrawList().AddLine(new Vector2(min.X, lineY), new Vector2(max.X, lineY), ImGui.ColorConvertFloat4ToU32(Colors.LightBlue_Transparent), 2.0f);
+
+                                if (payload.IsDelivery())
                                 {
-                                    if (string.IsNullOrEmpty(newTrackerSrc.TrackerName))
+                                    movingIdx = ActiveTrackedEventEntryIdx;
+
+                                    queuedReorder = true;
+                                    targetIdx = insertBefore ? idx : idx + 1;
+                                    if (movingIdx < idx)
                                     {
-                                        throw new FormatException("Imported Tracker was missing required data (TrackerName is null).");
+                                        targetIdx -= 1;
                                     }
-
-                                    var newTracker = (TrackedEventEntry)newTrackerSrc.Clone(++PersistentTrackerCount);
-                                    newTracker.SourceLocationType = ESourceLocationType.Manual;
-                                    ActiveTrackerContainer.EventTrackers.Add(newTracker.IdTracker, newTracker);
-
-                                    ActiveTrackedEventEntry = ActiveTrackerContainer.EventTrackers[newTracker.IdTracker];
-                                    ActiveTrackedEventEntryIdx = ActiveTrackerContainer.EventTrackers.Count - 1;
-                                    ActiveTrackedEventEntry.UpdateIconData(ActiveTrackedEventEntry.OriginalIconPath, false);
-                                    ActiveTrackerContainer.RecheckTrackerStates();
                                 }
                             }
-                            catch (Exception ex)
+
+                            ImGui.EndDragDropTarget();
+                        }
+                        ImGui.PopStyleColor();
+                        if (ImGui.BeginItemTooltip())
+                        {
+                            ImGui.TextUnformatted($"IdTracker: {eventTracker.Value.IdTracker}");
+                            ImGui.TextUnformatted($"TrackerType: {eventTracker.Value.TrackerType}");
+
+                            if (eventTracker.Value.TrackerType == ETrackerType.Buffs)
                             {
-                                Serilog.Log.Error(ex, "Error attempting to import an Event Tracker from clipboard.");
+                                ImGui.TextUnformatted($"Buff ID: {eventTracker.Value.TrackedBuffId}");
+                                ImGui.TextUnformatted($"Buff Name: {eventTracker.Value.Name}");
                             }
+                            else if (eventTracker.Value.TrackerType == ETrackerType.Skills)
+                            {
+                                ImGui.TextUnformatted($"Skill ID: {eventTracker.Value.TrackedSkillId}");
+                                ImGui.TextUnformatted($"Skill Name: {eventTracker.Value.Name}");
+                            }
+                            else if (eventTracker.Value.TrackerType == ETrackerType.Attributes)
+                            {
+                                ImGui.TextUnformatted($"Attribute Name: {eventTracker.Value.TrackedAttributeName}");
+                            }
+
+                            ImGui.TextUnformatted($"Who To Track: {eventTracker.Value.TrackedEntityType}");
+
+                            if (eventTracker.Value.DebugLogTracker)
+                            {
+                                ImGui.PushStyleColor(ImGuiCol.Text, Colors.Red);
+                                ImGui.TextUnformatted("Debug Tracker: Enabled");
+                                ImGui.PopStyleColor();
+                            }
+
+                            ImGui.EndTooltip();
+                        }
+                        if (ImGui.BeginPopupContextItem())
+                        {
+                            if (ImGui.MenuItem("Copy Tracker To Clipboard"))
+                            {
+                                // Create a cleaned version of the Tracker that is dependency-free before it is copied
+                                var newTracker = (TrackedEventEntry)eventTracker.Value.Clone(0);
+                                ImGui.SetClipboardText(JsonConvert.SerializeObject(newTracker));
+                            }
+                            ImGui.SetItemTooltip($"Copies Tracker '{eventTracker.Value.Name}' like a Preset to the clipboard.");
+
+                            if (ImGui.MenuItem("Copy Tracker To Clipboard As File"))
+                            {
+                                // Create a cleaned version of the Tracker that is dependency-free before it is copied
+                                var newTracker = (TrackedEventEntry)eventTracker.Value.Clone(0);
+
+                                string tempFilePath = Path.Combine(Path.GetTempPath(), "ZDPS_Tracker.json");
+                                File.WriteAllText(tempFilePath, JsonConvert.SerializeObject(newTracker));
+
+                                User32.CopyFileToClipboard(tempFilePath);
+                            }
+                            ImGui.SetItemTooltip($"Copies Tracker '{eventTracker.Value.Name}' like a Preset but as a file to the clipboard.");
+
+                            ImGui.Separator();
+
+                            // TODO: Surface errors up to the UI so the user is aware why nothing happened
+                            if (ImGui.MenuItem("Import Tracker From Clipboard"))
+                            {
+                                try
+                                {
+                                    var newTrackerSrc = JsonConvert.DeserializeObject<TrackedEventEntry>(ImGui.GetClipboardTextS());
+                                    if (newTrackerSrc != null)
+                                    {
+                                        if (string.IsNullOrEmpty(newTrackerSrc.TrackerName))
+                                        {
+                                            throw new FormatException("Imported Tracker was missing required data (TrackerName is null).");
+                                        }
+
+                                        var newTracker = (TrackedEventEntry)newTrackerSrc.Clone(++PersistentTrackerCount);
+                                        newTracker.SourceLocationType = ESourceLocationType.Manual;
+                                        ActiveTrackerContainer.EventTrackers.Add(newTracker.IdTracker, newTracker);
+
+                                        ActiveTrackedEventEntry = ActiveTrackerContainer.EventTrackers[newTracker.IdTracker];
+                                        ActiveTrackedEventEntryIdx = ActiveTrackerContainer.EventTrackers.Count - 1;
+                                        ActiveTrackedEventEntry.UpdateIconData(ActiveTrackedEventEntry.OriginalIconPath, false);
+                                        ActiveTrackerContainer.RecheckTrackerStates();
+
+                                        ActiveTrackedEventEntry.HandleMigrations();
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    Serilog.Log.Error(ex, "Error attempting to import an Event Tracker from clipboard.");
+                                }
+                            }
+
+                            ImGui.Separator();
+
+                            if (ImGui.MenuItem("Copy Tracked Id To Clipboard"))
+                            {
+                                if (eventTracker.Value.TrackerType == ETrackerType.Buffs)
+                                {
+                                    if (eventTracker.Value.OverrideTrackedId)
+                                    {
+                                        ImGui.SetClipboardText(eventTracker.Value.OverrideTrackedIdValue.ToString());
+                                    }
+                                    else
+                                    {
+                                        ImGui.SetClipboardText(eventTracker.Value.TrackedBuffId.ToString());
+                                    }
+                                }
+                                else if (eventTracker.Value.TrackerType == ETrackerType.Skills)
+                                {
+                                    if (eventTracker.Value.OverrideTrackedId)
+                                    {
+                                        ImGui.SetClipboardText(eventTracker.Value.OverrideTrackedIdValue.ToString());
+                                    }
+                                    else
+                                    {
+                                        ImGui.SetClipboardText(eventTracker.Value.TrackedSkillId.ToString());
+                                    }
+                                }
+                                else if (eventTracker.Value.TrackerType == ETrackerType.Attributes)
+                                {
+                                    ImGui.SetClipboardText(eventTracker.Value.TrackedAttributeName.ToString());
+                                }
+                            }
+
+                            ImGui.EndPopup();
                         }
 
-                        ImGui.EndPopup();
-                    }
+                        if (eventTracker.Value.DebugLogTracker)
+                        {
+                            ImGui.SameLine();
+                            ImGui.PushStyleColor(ImGuiCol.Text, Colors.DarkGreen);
+                            ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetStyle().FontSizeBase);
+                            ImGui.TextUnformatted($"{FASIcons.Bug}");
+                            ImGui.PopFont();
+                            ImGui.PopStyleColor();
+                        }
 
-                    if (eventTracker.Value.DebugLogTracker)
-                    {
-                        ImGui.SameLine();
-                        ImGui.PushStyleColor(ImGuiCol.Text, Colors.DarkGreen);
-                        ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetStyle().FontSizeBase);
-                        ImGui.TextUnformatted($"{FASIcons.Bug}");
-                        ImGui.PopFont();
-                        ImGui.PopStyleColor();
-                    }
+                        if (idx == 0 && ActiveTrackerContainer.TrackAllBuffs && eventTracker.Value.TrackerType != ETrackerType.Buffs)
+                        {
+                            ImGui.SameLine();
+                            ImGui.PushStyleColor(ImGuiCol.Text, Colors.Red);
+                            ImGui.TextUnformatted("[Incorrect Tracker Type For 'Track All Buffs']");
+                            ImGui.PopStyleColor();
+                        }
+                        else if (idx == 0 && ActiveTrackerContainer.TrackAllSkills && eventTracker.Value.TrackerType != ETrackerType.Skills)
+                        {
+                            ImGui.SameLine();
+                            ImGui.PushStyleColor(ImGuiCol.Text, Colors.Red);
+                            ImGui.TextUnformatted("[Incorrect Tracker Type For 'Track All Skills']");
+                            ImGui.PopStyleColor();
+                        }
 
-                    if (idx == 0 && ActiveTrackerContainer.TrackAllBuffs && eventTracker.Value.TrackerType != ETrackerType.Buffs)
-                    {
-                        ImGui.SameLine();
-                        ImGui.PushStyleColor(ImGuiCol.Text, Colors.Red);
-                        ImGui.TextUnformatted("[Incorrect Tracker Type For 'Track All Buffs']");
-                        ImGui.PopStyleColor();
+                        idx++;
                     }
-                    else if (idx == 0 && ActiveTrackerContainer.TrackAllSkills && eventTracker.Value.TrackerType != ETrackerType.Skills)
+                    ImGui.EndListBox();
+                    if (queuedReorder)
                     {
-                        ImGui.SameLine();
-                        ImGui.PushStyleColor(ImGuiCol.Text, Colors.Red);
-                        ImGui.TextUnformatted("[Incorrect Tracker Type For 'Track All Skills']");
-                        ImGui.PopStyleColor();
-                    }
+                        queuedReorder = false;
 
-                    idx++;
+                        ActiveTrackerContainer.EventTrackers.Remove(ActiveTrackedEventEntry.IdTracker);
+
+                        ActiveTrackerContainer.EventTrackers.Insert(targetIdx, ActiveTrackedEventEntry.IdTracker, ActiveTrackedEventEntry);
+                        ActiveTrackedEventEntryIdx = targetIdx;
+
+                        movingIdx = -1;
+                        targetIdx = -1;
+                    }
                 }
-                ImGui.EndListBox();
             }
+            ImGui.EndChild();
 
             bool hasSingleTracker = ActiveTrackerContainer.ContainerLayoutStyle == EContainerLayoutStyle.SingleItem && ActiveTrackerContainer.EventTrackers.Count == 1;
             ImGui.BeginDisabled(hasSingleTracker);
@@ -5790,6 +6171,18 @@ namespace BPSR_ZDPS.Windows
 
             DrawWhoToTrack();
 
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Event Target Must Be 'Self':");
+            ImGui.SameLine();
+            ImGui.Checkbox("##EventTargetMustBeSelf", ref ActiveTrackedEventEntry.EventTargetMustBeSelf);
+            ImGui.SetItemTooltip("Only applies to DamageEvent and HealingEvent.");
+
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Use Slot Skill Event:");
+            ImGui.SameLine();
+            ImGui.Checkbox("##UseSlotSkillEvent", ref ActiveTrackedEventEntry.UseSlotSkillEvent);
+            ImGui.SetItemTooltip("Only works for SkillCast Events and when 'Who To Track' is 'Self'.\nMakes it possible to accurately track the Skill Cast Event even when animation canceling.");
+
             ImGui.NewLine();
 
             ImGui.AlignTextToFramePadding();
@@ -5883,6 +6276,9 @@ namespace BPSR_ZDPS.Windows
                 ImGui.EndCombo();
             }
 
+            ImGui.Checkbox("Skip Skill Charge Handling", ref ActiveTrackedEventEntry.SkipSkillChargeHandling);
+            ImGui.SetItemTooltip("Ignore 'Charge' events and behavior to allow using Layers instead.\nUseful for tracking number of times a skill was cast.");
+
             ImGui.NewLine();
 
             ImGui.Checkbox("Override Duration", ref ActiveTrackedEventEntry.OverrideDuration);
@@ -5899,6 +6295,39 @@ namespace BPSR_ZDPS.Windows
             }
             ImGui.Checkbox("Use Boss Warning Cooldown Duration", ref ActiveTrackedEventEntry.UseBossDbmCdDuration);
             ImGui.SetItemTooltip("Uses the Cooldown Duration reported in the Boss Skill Warning table.");
+
+            ImGui.Checkbox("Ignore Duration", ref ActiveTrackedEventEntry.IgnoreCooldownDuration);
+            ImGui.SetItemTooltip("The duration of the Tracker will be ignored. This may prevent some Events from triggering.");
+
+            ImGui.BeginDisabled(!ActiveTrackedEventEntry.IgnoreCooldownDuration);
+            ImGui.Indent();
+            ImGui.Checkbox("Use Layers For Duration", ref ActiveTrackedEventEntry.UseLayersForDuration);
+            ImGui.SetItemTooltip("The Skill's Layers count will be used to indicate progress via the Duration Progress Bar.");
+            if (ActiveTrackedEventEntry.UseLayersForDuration)
+            {
+                ImGui.Indent();
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted("Layers Duration Max Value:");
+                ImGui.SameLine();
+                ImGui.InputInt("##LayersForDurationMaxValue", ref ActiveTrackedEventEntry.LayersForDurationMaxValue, ImGuiInputTextFlags.CharsDecimal);
+                ImGui.SetItemTooltip("This value will be used as the max target for the Skill's Layer count to reach.");
+                ImGui.Unindent();
+            }
+            ImGui.Unindent();
+            ImGui.EndDisabled();
+
+            ImGui.Checkbox("Should Reset Layers At Max Value", ref ActiveTrackedEventEntry.ShouldResetLayersAtMaxValue);
+            ImGui.SetItemTooltip("If when the Layers Count reaches a specific value, the value gets reset back to 0.");
+            if (ActiveTrackedEventEntry.ShouldResetLayersAtMaxValue)
+            {
+                ImGui.Indent();
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted("Reset Layers At Max Value:");
+                ImGui.SameLine();
+                ImGui.InputInt("##ResetLayersAtMaxValueInput", ref ActiveTrackedEventEntry.ResetLayersAtMaxValue, ImGuiInputTextFlags.CharsDecimal);
+                ImGui.SetItemTooltip("Value the Layers Count needs to reach in order to be reset back to 0.");
+                ImGui.Unindent();
+            }
 
             ImGui.Checkbox("Override Tracked Id", ref ActiveTrackedEventEntry.OverrideTrackedId);
             ImGui.SetItemTooltip("This is primarily useful for changing the ID used with Notice Tip Events.\nThis is also used for Damage Events to specify the Hit Event Id. This can be found in the Entity Inspector when viewing all Skill Instances.");
@@ -6616,12 +7045,12 @@ namespace BPSR_ZDPS.Windows
             }
             if (ActiveTrackedEventEntry.HideTrackerCondition == EHideTrackerCondition.HideOnOtherBuffEvent)
             {
-                ImGui.TextUnformatted("Other Buff ID (Hides current Tracker when other Gains):");
-                int hideOnOtherBuffId = ActiveTrackedEventEntry.HideOnOtherBuffId;
-                if (ImGui.InputInt("##HideOnOtherBuffId", ref hideOnOtherBuffId, ImGuiInputTextFlags.CharsDecimal))
+                ImGui.TextUnformatted("Other Buff IDs (Hides current Tracker when other Gains):");
+                if (ImGui.InputTextWithHint("##HideOnOtherBuffIds", "0", ref ActiveTrackedEventEntry.HideOnOtherBuffIds, 512))
                 {
-                    ActiveTrackedEventEntry.HideOnOtherBuffId = hideOnOtherBuffId;
+                    ActiveTrackedEventEntry.UpdateHideOnOtherBuffIdValuesFromString();
                 }
+                ImGui.SetItemTooltip("Comma delimited list of Buff Ids.");
 
                 ImGui.TextUnformatted("OnOtherBuffGain:");
                 ImGui.SameLine();
@@ -7158,6 +7587,14 @@ namespace BPSR_ZDPS.Windows
             ImGui.Checkbox("Keep On Restart", ref ActiveTrackedEventEntry.LoadEvents.KeepOnRestart);
             ImGui.SetItemTooltip("The Tracker will persist through Restart events. These are typically when a Raid Boss is killed.");
             HandleApplyToOthersContextMenu((tracker) => { tracker.LoadEvents.KeepOnRestart = ActiveTrackedEventEntry.LoadEvents.KeepOnRestart; });
+
+            ImGui.Checkbox("Allow Healing Events Outside Combat", ref ActiveTrackedEventEntry.LoadEvents.AllowHealingEventsOutsideCombat);
+            ImGui.SetItemTooltip("Normally Healing Events are specifically ignored outside of combat.\nThis will allow using them for the Tracker without impacting Encounter data.");
+            HandleApplyToOthersContextMenu((tracker) => { tracker.LoadEvents.AllowHealingEventsOutsideCombat = ActiveTrackedEventEntry.LoadEvents.AllowHealingEventsOutsideCombat; });
+
+            ImGui.Checkbox("Clear Data When 'Should Not Load'", ref ActiveTrackedEventEntry.LoadEvents.ClearDataWhenShouldNotLoad);
+            ImGui.SetItemTooltip("When the above Load Event conditions result in the Tracker not loading, this will make all the existing Tracker data be cleared.");
+            HandleApplyToOthersContextMenu((tracker) => { tracker.LoadEvents.ClearDataWhenShouldNotLoad = ActiveTrackedEventEntry.LoadEvents.ClearDataWhenShouldNotLoad; });
         }
 
         public static void ToggleForceHideAllContainers(bool newState)
@@ -8050,6 +8487,7 @@ namespace BPSR_ZDPS.Windows
         BossWarning = 1,
         NoticeTip = 2,
         DamageEvent = 3,
+        HealingEvent = 4,
     }
 
     public enum EDurationProgressBarStyle
@@ -8096,6 +8534,7 @@ namespace BPSR_ZDPS.Windows
         public long LastUserTargetEntityUuid = 0;
         public bool EventSourceMustBeSelf = false;
         public bool OnlyTrackSummonsFromSelf = false;
+        public bool EventTargetMustBeSelf = false;
 
         public int TrackedBuffId = 0;
         public List<Zproto.EBuffEventType> BuffEvents = new();
@@ -8103,6 +8542,7 @@ namespace BPSR_ZDPS.Windows
         public int TrackedSkillId = 0;
         public List<ESkillEventTrackingType> SkillEvents = new();
         public bool UseBossDbmCdDuration = false;
+        public bool UseSlotSkillEvent = false;
 
         public bool OverrideTrackedId = false;
         public int OverrideTrackedIdValue = 0;
@@ -8178,7 +8618,10 @@ namespace BPSR_ZDPS.Windows
         //public bool HideIfNoDuration = false;
         public EHideTrackerCondition HideTrackerCondition = EHideTrackerCondition.HideOnRemoveEvent;
         public Zproto.EBuffEventType? HideOnSpecificBuffEventValue = null;
-        public int HideOnOtherBuffId = 0;
+        public int HideOnOtherBuffId = 0; // No longer used, kept for migration purposes
+        public string HideOnOtherBuffIds = "";
+        [JsonProperty]
+        public HashSet<int> HideOnOtherBuffIdValues { get; private set; } = new();
         public EOtherBuffEventAction OnOtherBuffGain = EOtherBuffEventAction.None;
         public EOtherBuffEventAction OnOtherBuffRemove = EOtherBuffEventAction.None;
 
@@ -8188,6 +8631,9 @@ namespace BPSR_ZDPS.Windows
         public bool IgnoreCooldownDuration = false;
         public bool UseLayersForDuration = false;
         public int LayersForDurationMaxValue = 0;
+
+        public bool ShouldResetLayersAtMaxValue = false;
+        public int ResetLayersAtMaxValue = 0;
 
         public List<RaidWarningTrackerData> RaidWarningTrackerDatas = new();
 
@@ -8199,6 +8645,7 @@ namespace BPSR_ZDPS.Windows
         public EChargeCooldownType ChargeCooldownType = EChargeCooldownType.ChargeCooldownStartsAfterPrevious;
         public bool ShowChargeCooldownsAsSingleBar = true;
         public EChargeDurationDisplayType ChargeDurationDisplayType = EChargeDurationDisplayType.CombinedTotal;
+        public bool SkipSkillChargeHandling = false;
 
         public bool DebugLogTracker = false;
 
@@ -8300,12 +8747,62 @@ namespace BPSR_ZDPS.Windows
 
             cloned.SkillEvents = new(SkillEvents);
 
+            cloned.HideOnOtherBuffIds = new(HideOnOtherBuffIds);
+            cloned.HideOnOtherBuffIdValues = new();
+            foreach (var id in HideOnOtherBuffIdValues)
+            {
+                cloned.HideOnOtherBuffIdValues.Add(id);
+            }
+
             cloned.RaidWarningTrackerDatas = new();
             foreach (var rw in RaidWarningTrackerDatas)
             {
                 cloned.RaidWarningTrackerDatas.Add((RaidWarningTrackerData)rw.Clone());
             }
             return cloned;
+        }
+
+        public void UpdateHideOnOtherBuffIdValuesFromString()
+        {
+            var ids = HideOnOtherBuffIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            HideOnOtherBuffIdValues = new();
+            foreach (var id in ids)
+            {
+                if (int.TryParse(id, out var newId))
+                {
+                    if (newId < 9_999_999 && newId > -9_999_999)
+                    {
+                        HideOnOtherBuffIdValues.Add(newId);
+                    }
+                }
+            }
+            HideOnOtherBuffIds = string.Join(", ", HideOnOtherBuffIdValues);
+        }
+
+        public void UpdateHideOnOtherBuffIdsFromList()
+        {
+            HideOnOtherBuffIds = string.Join(", ", HideOnOtherBuffIdValues);
+        }
+
+        public void HandleMigrations()
+        {
+            HandleHideOnOtherBuffIdMigration();
+        }
+
+        private void HandleHideOnOtherBuffIdMigration()
+        {
+            if (HideOnOtherBuffId > 0)
+            {
+                // Migrate the old single value HideOnOtherBuffId variable to the new multi-value version if no multi-value has been set
+                if (string.IsNullOrEmpty(HideOnOtherBuffIds) || HideOnOtherBuffIds == "0")
+                {
+                    HideOnOtherBuffIds = HideOnOtherBuffId.ToString();
+                    UpdateHideOnOtherBuffIdValuesFromString();
+
+                    // Set the single value to 0 to ensure it is not migrated again
+                    HideOnOtherBuffId = 0;
+                }
+            }
         }
     }
 
@@ -8370,6 +8867,10 @@ namespace BPSR_ZDPS.Windows
         public bool KeepOnSceneChange = false;
         public bool KeepOnWipe = false;
         public bool KeepOnRestart = false;
+
+        public bool AllowHealingEventsOutsideCombat = false;
+
+        public bool ClearDataWhenShouldNotLoad = false;
 
         [JsonProperty]
         public List<int> SceneIdValues { get; private set; } = new();
@@ -8538,7 +9039,8 @@ namespace BPSR_ZDPS.Windows
         public string SourceEntityName = "";
         public long OwnerEntityUuid = 0;
         public DataTypes.Enum.EBuffType? BuffType = null;
-        public int HideOnOtherBuffUuid = 0;
+        //public int HideOnOtherBuffUuid = 0;
+        public HashSet<int> HideOnOtherBuffUuids = new();
 
         [JsonIgnore]
         public EventCooldownData? Cooldown;

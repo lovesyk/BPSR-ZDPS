@@ -27,6 +27,7 @@ public class Settings
     public bool ShowPlayerSummonsInMeters { get; set; } = false;
     public bool ShowPlayerImaginesInMeters { get; set; } = false;
     public bool UseAutomaticWipeDetection { get; set; } = true;
+    public bool CheckAlternateWipePattern { get; set; } = true;
     public bool SkipTeleportStateCheckInAutomaticWipeDetection { get; set; } = false;
     public bool DisableWipeRecalculationOverwriting { get; set; } = false;
     public bool UseLegacyWipeDetection { get; set; } = false;
@@ -100,6 +101,13 @@ public class Settings
     public bool EnableGDIBackBufferCopyCompatibility { get; set; } = false;
 
     public bool AggressiveExceptionDebugLogging = false;
+
+    // TODO: Remove workarounds as game bugs are resolved
+    public bool SplitSeason4RaidsWorkaround { get; set; } = true;
+    public bool SplitSeason4RaidWipesWorkaround { get; set; } = true;
+    public bool SplitSeason4RaidWipes2Workaround { get; set; } = true;
+    public bool SplitDarkMistFortressMobbingPhaseWorkaround { get; set; } = true;
+    public bool EnableAdditionalWipeDebugLogging { get; set; } = false;
 
     public ChatSettings Chat { get; set; } = new();
 
@@ -213,6 +221,7 @@ public class WindowSettings : ICloneable
     public ChatWindowSettings ChatWindow { get; set; } = new();
     public EventTrackerWindowSettings EventTracker { get; set; } = new();
     public SkillCastTimelineWindowSettings SkillCastTimeline { get; set; } = new();
+    public PlayerMetricsWindowSettings PlayerMetrics { get; set; } = new();
 
     public object Clone()
     {
@@ -225,6 +234,7 @@ public class WindowSettings : ICloneable
         cloned.ChatWindow = (ChatWindowSettings)this.ChatWindow.Clone();
         cloned.EventTracker = (EventTrackerWindowSettings)this.EventTracker.Clone();
         cloned.SkillCastTimeline = (SkillCastTimelineWindowSettings)this.SkillCastTimeline.Clone();
+        cloned.PlayerMetrics = (PlayerMetricsWindowSettings)this.PlayerMetrics.Clone();
         return cloned;
     }
 }

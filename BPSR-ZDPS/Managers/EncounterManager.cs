@@ -23,6 +23,7 @@ namespace BPSR_ZDPS
 
         public static int CurrentBattleId = 0;
         public static uint LevelMapId { get; private set; }
+        public static int LevelPlayType { get; private set; }
         public static bool AllowSceneUpdate = true;
 
         public static string SceneName { get; private set; }
@@ -368,6 +369,11 @@ namespace BPSR_ZDPS
                     {
                         SceneName = "";
                     }
+
+                    if (dungeon != null)
+                    {
+                        LevelPlayType = dungeon.PlayType;
+                    }
                 }
             }
             else
@@ -539,6 +545,10 @@ namespace BPSR_ZDPS
         public event SceneEventEventHandler SceneEvent;
         public delegate void DamageEventHandler(object sender, DamageEventArgs e);
         public event DamageEventHandler DamageEvent;
+        public delegate void HealingEventHandler(object sender, HealingEventArgs e);
+        public event HealingEventHandler HealingEvent;
+        public delegate void UseSlotSkillEventHandler(object sender, UseSlotSkillEventArgs e);
+        public event UseSlotSkillEventHandler UseSlotSkillEvent;
 
         public EncounterExData ExData { get; set; } = new();
         public byte[] ExDataBlob { get; set; }
@@ -901,6 +911,42 @@ namespace BPSR_ZDPS
                 }
 
                 OnSceneEvent(this, new SceneEventNoticeTipEventArgs() { EventType = WorldEventType.NoticeTip, MessageId = messageId, ExtraId = extraId });
+
+                // HACK: Season 4 Raids encounter split temporary workaround
+                // Currently S4 Raids do not update their quest state due to a game bug
+                // This will be a temporary solution to split each encounter when the boss is dead based on the notice event
+                switch (messageId)
+                {
+                    case "8000803": // Lampsis
+                    case "8000807": // Lampsis Midnight Sun
+                    case "8000811": // Lampsis Polar Night
+                        if (Settings.Instance.SplitSeason4RaidsWorkaround)
+                        {
+                            EncounterManager.StopEncounter();
+                            EncounterManager.StartEncounter(false, EncounterStartReason.Restart);
+                        }
+                        break;
+                    case "50140014":
+                        if (Settings.Instance.SplitDarkMistFortressMobbingPhaseWorkaround)
+                        {
+                            switch (EncounterManager.LevelMapId)
+                            {
+                                case 1331: // Dark Mist Fortress (Normal)
+                                case 1332: // Dark Mist Fortress (Hard)
+                                case 1333: // Dark Mist Fortress (Master)
+                                case 1343: // Dark Mist Fortress S4 (Hard)
+                                case 1344: // Dark Mist Fortress S4 (Master)
+                                    BattleStateMachine.ManualDeferNewObjectiveStart();
+                                    //EncounterManager.StartEncounter(false, EncounterStartReason.NewObjective);
+                                    break;
+                                default:
+                                    break;
+                            }
+                        }
+                        break;
+                    default:
+                        break;
+                }
             }
         }
 
@@ -1015,8 +1061,11 @@ namespace BPSR_ZDPS
 
         public void RegisterSkillActivation(long uuid, int skillId)
         {
-            var entity = GetOrCreateEntity(uuid);
-            entity.RegisterSkillActivation(skillId);
+            if (skillId != 0)
+            {
+                var entity = GetOrCreateEntity(uuid);
+                entity.RegisterSkillActivation(skillId);
+            }
         }
 
         public void AddDamage(
@@ -1072,6 +1121,21 @@ namespace BPSR_ZDPS
             EDamageProperty damageElement, EDamageType damageType, EDamageMode damageMode,
             bool isCrit, bool isLucky, bool isCauseLucky, bool isMiss, bool isDead, Vec3 damagePos, ExtraPacketData extraPacketData)
         {
+            var entity = GetOrCreateEntity(attackerUuid);
+            var targetEntity = GetOrCreateEntity(targetUuid);
+
+            // Send the HealingEvent before the settings check is performed so handlers can decide if they want to ignore or not
+            OnHealingEvent(new HealingEventArgs()
+            {
+                AttackerUuid = attackerUuid,
+                TargetUuid = targetUuid,
+                SkillId = skillId,
+                HitEventId = hitEventId,
+                SkillLevel = skillLevel,
+                ActivationDateTime = DateTime.Now,
+                FirstDamageTimeStamp = ExData.FirstDamageTimeStamp,
+            });
+
             if (!AppState.IsBenchmarkMode && ExData.FirstDamageTimeStamp == null && !Settings.Instance.IncludeHealEventsOutsideOfCombat)
             {
                 return;
@@ -1092,9 +1156,6 @@ namespace BPSR_ZDPS
             {
                 TotalHealing += (ulong)damage;
             }
-
-            var entity = GetOrCreateEntity(attackerUuid);
-            var targetEntity = GetOrCreateEntity(targetUuid);
 
             long? currentHp = targetEntity.GetAttrKV("AttrHp") as long?;
             long? maxHp = targetEntity.GetAttrKV("AttrMaxHp") as long?;
@@ -1119,7 +1180,7 @@ namespace BPSR_ZDPS
             {
                 TotalOverhealing += (ulong)overhealing;
             }
-            
+
             entity.AddHealing(targetUuid, skillId, hitEventId, skillLevel, damage, overhealing, effectiveHealing, hpLessen, shieldBreak, damageElement, damageType, damageMode, isCrit, isLucky, isCauseLucky, isMiss, isDead, damagePos, extraPacketData);
         }
 
@@ -1198,9 +1259,19 @@ namespace BPSR_ZDPS
             GetOrCreateEntity(entityUuid).NotifyBuffEvent(buffEventType, buffUuid, baseId, level, fireUuid, entityCasterName, layer, duration, sourceConfigId, DateTime.Now.Subtract(EncounterManager.Current.StartTime), creationTime, extraPacketData);
         }
 
+        public void NotifyUseSlotSkill(UseSlotSkillEventArgs e)
+        {
+            OnUseSlotSkill(e);
+        }
+
         protected virtual void OnSkillActivated(SkillActivatedEventArgs e)
         {
             SkillActivated?.Invoke(this, e);
+        }
+
+        protected virtual void OnUseSlotSkill(UseSlotSkillEventArgs e)
+        {
+            UseSlotSkillEvent?.Invoke(this, e);
         }
 
         protected virtual void OnBossHpUpdated(object sender, HpUpdatedEventArgs e)
@@ -1267,6 +1338,11 @@ namespace BPSR_ZDPS
             DamageEvent?.Invoke(this, e);
         }
 
+        protected virtual void OnHealingEvent(HealingEventArgs e)
+        {
+            HealingEvent?.Invoke(this, e);
+        }
+
         public void RemoveEntityHandlers()
         {
             foreach (var entity in Entities)
@@ -1284,6 +1360,8 @@ namespace BPSR_ZDPS
             AttributeUpdated = null;
             SceneEvent = null;
             DamageEvent = null;
+            HealingEvent = null;
+            UseSlotSkillEvent = null;
 
             RemoveEntityHandlers();
         }
@@ -1796,6 +1874,11 @@ namespace BPSR_ZDPS
 
         public void RegisterSkillActivation(int skillId)
         {
+            if (skillId == 0)
+            {
+                return;
+            }
+
             if (!SkillMetrics.TryGetValue(skillId, out var container))
             {
                 container = new();
@@ -2430,6 +2513,14 @@ namespace BPSR_ZDPS
         public long CasterUuid { get; set; }
         public int SkillId { get; set; }
         public DateTime ActivationDateTime { get; set; }
+        public bool IsUseSlot { get; set; } = false;
+    }
+
+    public class UseSlotSkillEventArgs : EventArgs
+    {
+        public long CasterUuid { get; set; }
+        public int SkillId { get; set; }
+        public DateTime BeginDateTime { get; set; }
     }
 
     public class HpUpdatedEventArgs : EventArgs
@@ -2485,6 +2576,17 @@ namespace BPSR_ZDPS
         public int SkillLevel { get; set; }
         public bool IsKillingBlow { get; set; }
         public DateTime ActivationDateTime { get; set; }
+    }
+
+    public class HealingEventArgs : EventArgs
+    {
+        public long AttackerUuid { get; set; }
+        public long TargetUuid { get; set; }
+        public int SkillId { get; set; }
+        public int HitEventId { get; set; }
+        public int SkillLevel { get; set; }
+        public DateTime ActivationDateTime { get; set; }
+        public DateTime? FirstDamageTimeStamp { get; set; } = null;
     }
 
     public enum ESkillType : int
