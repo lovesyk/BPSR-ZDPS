@@ -20,7 +20,7 @@ namespace BPSR_ZDPS
         public static string TITLE = "Player Metrics";
         public static bool IsOpened = false;
         public static bool CollapseToContentOnly = false;
-        public static Vector2 DefaultWindowSize = new Vector2(700, 600);
+        public static Vector2 DefaultWindowSize => DpiScaling.ToScaledWindowSize(new Vector2(700, 600));
         public static bool ResetWindowSize = false;
 
         static int RunOnceDelayed = 0;
@@ -336,12 +336,14 @@ namespace BPSR_ZDPS
 
             var windowSettings = Settings.Instance.WindowSettings.PlayerMetrics;
 
+            DpiScaling.BeginWindow(TITLE_ID);
+
             ImGui.SetNextWindowSize(DefaultWindowSize, ImGuiCond.FirstUseEver);
-            ImGui.SetNextWindowSizeConstraints(new Vector2(300, 100), new Vector2(ImGui.GETFLTMAX()));
+            ImGui.SetNextWindowSizeConstraints(new Vector2(300, 100) * DpiScaling.Scale, new Vector2(ImGui.GETFLTMAX()));
 
             if (windowSettings.WindowSize != new Vector2())
             {
-                ImGui.SetNextWindowSize(windowSettings.WindowSize, ImGuiCond.FirstUseEver);
+                ImGui.SetNextWindowSize(DpiScaling.ToScaled(windowSettings.WindowSize), ImGuiCond.FirstUseEver);
             }
 
             if (ResetWindowSize)
@@ -860,7 +862,7 @@ namespace BPSR_ZDPS
                 if (debug)
                 {
                     ImGui.SetCursorPosX(MenuBarSize.X - (MenuBarButtonWidth * 6));
-                    ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetFontSize());
+                    ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetStyle().FontSizeBase);
                     if (ImGui.MenuItem($"{FASIcons.Download}##LoadFromFileBtn"))
                     {
                         charSerialize = Newtonsoft.Json.JsonConvert.DeserializeObject<Zproto.CharSerialize>(File.ReadAllText("_CharSerialize.json"));
@@ -871,7 +873,7 @@ namespace BPSR_ZDPS
                 }
 
                 ImGui.SetCursorPosX(MenuBarSize.X - (MenuBarButtonWidth * 5));
-                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetFontSize());
+                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetStyle().FontSizeBase);
                 ImGui.BeginDisabled(charSerialize == null);
                 if (ImGui.MenuItem($"{FASIcons.Copy}##CopyDataBtn"))
                 {
@@ -883,7 +885,7 @@ namespace BPSR_ZDPS
                 ImGui.SetItemTooltip("Copy 'Content Progression' to Clipboard.");
 
                 ImGui.SetCursorPosX(MenuBarSize.X - (MenuBarButtonWidth * 4));
-                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetFontSize());
+                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetStyle().FontSizeBase);
                 ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1.0f, 1.0f, 1.0f, TransparentBackground ? 1.0f : 0.5f));
                 if (ImGui.MenuItem($"{FASIcons.Crop}##ToggleTransparentBackgroundBtn"))
                 {
@@ -894,7 +896,7 @@ namespace BPSR_ZDPS
                 ImGui.SetItemTooltip("Toggle window background transparency.");
 
                 ImGui.SetCursorPosX(MenuBarSize.X - (MenuBarButtonWidth * 3));
-                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetFontSize());
+                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetStyle().FontSizeBase);
                 ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1.0f, AppState.MousePassthrough ? 0.0f : 1.0f, AppState.MousePassthrough ? 0.0f : 1.0f, windowSettings.TopMost ? 1.0f : 0.5f));
                 if (ImGui.MenuItem($"{FASIcons.Thumbtack}##TopMostBtn"))
                 {
@@ -919,7 +921,7 @@ namespace BPSR_ZDPS
                 ImGui.SetItemTooltip("Pin Window As Top Most");
 
                 ImGui.SetCursorPosX(MenuBarSize.X - (MenuBarButtonWidth * 2));
-                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetFontSize());
+                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetStyle().FontSizeBase);
                 ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1.0f, 1.0f, 1.0f, CollapseToContentOnly ? 1.0f : 0.5f));
                 if (ImGui.MenuItem($"{(CollapseToContentOnly ? FASIcons.AnglesDown : FASIcons.AnglesUp)}##CollapseToContentBtn"))
                 {
@@ -938,10 +940,10 @@ namespace BPSR_ZDPS
                 }
 
                 ImGui.SetCursorPosX(MenuBarSize.X - (MenuBarButtonWidth));
-                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetFontSize());
+                ImGui.PushFont(HelperMethods.Fonts["FASIcons"], ImGui.GetStyle().FontSizeBase);
                 if (ImGui.MenuItem($"X##CloseBtn"))
                 {
-                    windowSettings.WindowSize = ImGui.GetWindowSize();
+                    windowSettings.WindowSize = DpiScaling.ToUnscaled(ImGui.GetWindowSize());
                     IsOpened = false;
                 }
                 ImGui.PopFont();

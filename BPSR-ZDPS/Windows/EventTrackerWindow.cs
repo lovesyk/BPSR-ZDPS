@@ -5455,7 +5455,7 @@ namespace BPSR_ZDPS.Windows
 
                                 float lineY = insertBefore ? min.Y : max.Y;
 
-                                ImGui.GetWindowDrawList().AddLine(new Vector2(min.X, lineY), new Vector2(max.X, lineY), ImGui.ColorConvertFloat4ToU32(Colors.LightBlue_Transparent), 2.0f);
+                                ImGui.GetWindowDrawList().AddLine(new Vector2(min.X, lineY), new Vector2(max.X, lineY), ImGui.ColorConvertFloat4ToU32(Colors.LightBlue_Transparent), DpiScaling.ToScaledThickness(2.0f));
 
                                 if (payload.IsDelivery())
                                 {

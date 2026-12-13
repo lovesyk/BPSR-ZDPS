@@ -1752,7 +1752,7 @@ namespace BPSR_ZDPS.Windows
                     if (ImGui.BeginTabItem("Workarounds"))
                     {
                         var contentRegionAvail = ImGui.GetContentRegionAvail();
-                        ImGui.BeginChild("##WorkaroundsTabContent", new Vector2(contentRegionAvail.X, contentRegionAvail.Y - 56), ImGuiChildFlags.Borders);
+                        ImGui.BeginChild("##WorkaroundsTabContent", new Vector2(contentRegionAvail.X, contentRegionAvail.Y - 56 * DpiScaling.Scale), ImGuiChildFlags.Borders);
 
                         ImGui.SeparatorText("Workarounds");
                         ImGui.BeginDisabled();
